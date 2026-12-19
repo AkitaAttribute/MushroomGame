@@ -67,12 +67,18 @@ func run() -> void:
         blockers.append(blocker)
     w.spread_tick(parent)
     check(bool(parent.get("spread_dormant", false)), "CL4-03 no-target dormant state")
+    w.pending_growth.clear()
+    w.on_growth_timeout()
+    check(not w.pending_growth.has(parent), "CL4-04 dormant omitted from event queue")
     var old_checks: int = int(parent.get("spread_searches", 0))
     for i in range(5):
         w.spread_tick(parent)
     check(int(parent.get("spread_searches", 0)) == old_checks, "CL4-03 dormant skips searches")
     w.remove_item(int(blockers[0]["id"]))
     check(not bool(parent.get("spread_dormant", false)), "CL4-03 nearby harvest wakes")
+    w.pending_growth.clear()
+    w.on_growth_timeout()
+    check(w.pending_growth.has(parent), "CL4-04 awakened parent reenters queue")
     check(w.spatial_buckets.size() > 0, "CL4-04 spatial index exists")
     if failures.is_empty():
         print("ITERATION4_PASS")

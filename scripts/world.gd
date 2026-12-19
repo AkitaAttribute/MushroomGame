@@ -73,7 +73,14 @@ func _process(delta: float) -> void:
 func on_growth_timeout() -> void:
     # A timer event schedules one generation of work, never a synchronous sweep.
     if pending_growth.is_empty():
-        pending_growth = mushrooms.duplicate()
+        pending_growth.clear()
+        for data in mushrooms:
+            if bool(data.get("growing", false)) or bool(data.get("spread_dormant", false)):
+                continue
+            var genes: Dictionary = data["item"]["genes"]
+            if bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
+                continue
+            pending_growth.append(data)
         growth_cursor = 0
 
 func process_growth_batch() -> void:
