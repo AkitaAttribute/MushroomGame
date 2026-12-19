@@ -316,7 +316,7 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     for z in range(RESOLUTION):
         for x in range(RESOLUTION):
             var a := z * (RESOLUTION + 1) + x
-            indices.append_array(PackedInt32Array([a, a + 1, a + RESOLUTION + 1, a + 1, a + RESOLUTION + 2, a + RESOLUTION + 1]))
+            indices.append_array(PackedInt32Array([a, a + RESOLUTION + 1, a + 1, a + 1, a + RESOLUTION + 1, a + RESOLUTION + 2]))
     var arrays := []
     arrays.resize(Mesh.ARRAY_MAX)
     arrays[Mesh.ARRAY_VERTEX] = vertices
