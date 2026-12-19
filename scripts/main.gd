@@ -72,8 +72,17 @@ var tick_footprint_distance := 0.0
 var use_animation := 0.0
 var update_node: Node
 var mobile := OS.get_name() == "Android"
+var paused := false
+var pause_panel: PanelContainer
+var copy_logs_button: Button
+var crosshair: Label
+var placement_marker: MeshInstance3D
+var highlighted: MeshInstance3D
+var highlight_material: StandardMaterial3D
 
 func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_ALWAYS
+    get_tree().paused = false
     update_node = preload("res://scripts/update_bridge.gd").attach(self)
     for pair in [["move_up", KEY_W], ["move_down", KEY_S], ["move_left", KEY_A], ["move_right", KEY_D], ["jump", KEY_SPACE], ["use", KEY_E], ["inventory", KEY_TAB], ["cycle_stack", KEY_R]]:
         var action := StringName(pair[0])
@@ -91,6 +100,7 @@ func _ready() -> void:
         InputMap.action_add_event(key_name, key)
     for i in range(45):
         inventory.append([])
+    inventory[0].append({"id": -1, "kind": "harvest_tool", "genes": {}})
     build_scene()
     build_ui()
     refresh_ui()
@@ -146,6 +156,7 @@ func model_bounds(root: Node3D) -> AABB:
 func build_scene() -> void:
     world = WorldScript.new()
     world.name = "MushroomWorld"
+    world.process_mode = Node.PROCESS_MODE_PAUSABLE
     add_child(world)
     var env := WorldEnvironment.new()
     env.environment = Environment.new()
@@ -267,7 +278,7 @@ func build_ui() -> void:
     layer.add_child(hud)
     status_label = Label.new()
     status_label.position = Vector2(14, 12)
-    status_label.text = "WASD Move  |  Space Jump  |  E Harvest / Plant  |  Left Click Consume  |  R Next Mushroom  |  Tab Inventory"
+    status_label.text = "WASD Move | Space Jump | E Harvest (tool) / Plant (mushroom) | Left Click Consume | Tab Inventory"
     hud.add_child(status_label)
     var stats_background := PanelContainer.new()
     stats_background.position = Vector2(14, 42)
@@ -309,6 +320,99 @@ func build_ui() -> void:
         var index := i
         button.pressed.connect(func(): on_slot_pressed(index))
     inventory_panel.visible = false
+    crosshair = Label.new()
+    crosshair.text = "+"
+    crosshair.add_theme_font_size_override("font_size", 26)
+    crosshair.set_anchors_preset(Control.PRESET_CENTER)
+    crosshair.position = Vector2(-8, -16)
+    crosshair.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    hud.add_child(crosshair)
+    pause_panel = PanelContainer.new()
+    pause_panel.set_anchors_preset(Control.PRESET_CENTER)
+    pause_panel.position = Vector2(-110, -100)
+    pause_panel.custom_minimum_size = Vector2(220, 200)
+    hud.add_child(pause_panel)
+    var menu := VBoxContainer.new()
+    pause_panel.add_child(menu)
+    for title in ["Resume", "Copy Logs", "Check for Updates", "Quit"]:
+        var button := Button.new()
+        button.text = title
+        menu.add_child(button)
+        if title == "Resume":
+            button.pressed.connect(toggle_pause)
+        elif title == "Copy Logs":
+            copy_logs_button = button
+            button.pressed.connect(copy_diagnostic_logs)
+        elif title == "Check for Updates":
+            button.pressed.connect(func(): update_node.check_now())
+        else:
+            button.pressed.connect(func(): get_tree().quit())
+    pause_panel.visible = false
+    placement_marker = MeshInstance3D.new()
+    var ring := TorusMesh.new()
+    ring.inner_radius = 0.22
+    ring.outer_radius = 0.245
+    placement_marker.mesh = ring
+    var marker_material := StandardMaterial3D.new()
+    marker_material.albedo_color = Color(0.9, 0.85, 0.25)
+    marker_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    placement_marker.material_override = marker_material
+    placement_marker.visible = false
+    world.add_child(placement_marker)
+    highlight_material = StandardMaterial3D.new()
+    highlight_material.albedo_color = Color(1.0, 0.94, 0.30, 0.4)
+    highlight_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+    highlight_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+func set_simulation_paused(value: bool) -> void:
+    paused = value
+    pause_panel.visible = paused
+    # World and its timer/animation nodes use PROCESS_MODE_PAUSABLE.
+    # This menu lives on an ALWAYS-processing parent, so it remains interactive.
+    get_tree().paused = paused
+
+func copy_diagnostic_logs() -> void:
+    var logs := (world as MushroomWorld).diagnostic_text()
+    DisplayServer.clipboard_set(logs)
+    if copy_logs_button != null:
+        copy_logs_button.text = "Logs Copied"
+
+func toggle_pause() -> void:
+    set_simulation_paused(not paused)
+    if copy_logs_button != null:
+        copy_logs_button.text = "Copy Logs"
+    if paused:
+        Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+    elif not mobile and DisplayServer.get_name() != "headless":
+        Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if inventory_open else Input.MOUSE_MODE_CAPTURED
+
+func aim_ray() -> Dictionary:
+    var center := get_viewport().get_visible_rect().size * 0.5
+    return {"origin": camera.project_ray_origin(center), "direction": camera.project_ray_normal(center)}
+
+func update_aim() -> void:
+    if highlighted != null and is_instance_valid(highlighted):
+        highlighted.material_overlay = null
+    highlighted = null
+    placement_marker.visible = false
+    if paused or inventory_open:
+        return
+    var ray := aim_ray()
+    var target: Dictionary = world.crosshair_target(ray["origin"], ray["direction"])
+    if not target.is_empty():
+        var root: Node3D = target["node"]
+        for child in root.get_children():
+            if child is MeshInstance3D:
+                highlighted = child
+                highlighted.material_overlay = highlight_material
+                break
+        return
+    if inventory[selected].is_empty() or str(inventory[selected][0]["kind"]) not in ["copper", "iron"]:
+        return
+    var point: Vector3 = world.cell_at_crosshair(ray["origin"], ray["direction"])
+    if point.is_finite() and world.surface_at(point) in ["dirt", "mud"]:
+        placement_marker.position = Vector3(point.x, 0.018, point.z)
+        placement_marker.visible = true
 
 func on_slot_pressed(index: int) -> void:
     if not inventory_open:
@@ -328,7 +432,7 @@ func on_slot_pressed(index: int) -> void:
         if inventory[index].is_empty():
             inventory[index] = held_stack
             held_stack = []
-        elif str(inventory[index][0]["kind"]) == str(held_stack[0]["kind"]):
+        elif str(inventory[index][0]["kind"]) == str(held_stack[0]["kind"]) and str(held_stack[0]["kind"]) != "harvest_tool":
             inventory[index].append_array(held_stack)
             held_stack = []
         else:
@@ -354,6 +458,12 @@ func toggle_inventory() -> void:
     refresh_ui()
 
 func _input(event: InputEvent) -> void:
+    if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+        toggle_pause()
+        get_viewport().set_input_as_handled()
+        return
+    if paused:
+        return
     if event.is_action_pressed("inventory") and not event.is_echo():
         toggle_inventory()
         get_viewport().set_input_as_handled()
@@ -383,12 +493,19 @@ func _input(event: InputEvent) -> void:
             selected = i
             refresh_ui()
 
+func holding_harvest_tool() -> bool:
+    return not inventory[selected].is_empty() and str(inventory[selected][0]["kind"]) == "harvest_tool"
+
 func interact() -> void:
-    use_animation = 0.35
-    var facing := -visual.global_transform.basis.z
-    var target: Dictionary = world.peek_nearest(player.global_position + Vector3.UP * 0.75, facing)
+    var ray := aim_ray()
+    var target_data: Dictionary = world.crosshair_target(ray["origin"], ray["direction"])
+    var target: Dictionary = {} if target_data.is_empty() else target_data["item"]
     if not target.is_empty():
+        if not holding_harvest_tool():
+            status_label.text = "Equip the harvest tool to collect mushrooms."
+            return
         if add_item(target):
+            use_animation = 0.35
             world.remove_item(int(target["id"]))
             status_label.text = "Harvested %s mushroom" % str(target["kind"])
         else:
@@ -399,14 +516,18 @@ func interact() -> void:
     var item: Dictionary = inventory[selected][0]
     if str(item["kind"]) not in ["copper", "iron"]:
         return
-    var spot := player.global_position + facing * 1.25
-    if world.plant(spot, item):
+    var spot: Vector3 = world.cell_at_crosshair(ray["origin"], ray["direction"])
+    if spot.is_finite() and world.plant(spot, item):
+        use_animation = 0.35
         inventory[selected].pop_front()
         status_label.text = "Planted %s mushroom with baseline genes." % str(item["kind"])
         refresh_ui()
 
 func _physics_process(delta: float) -> void:
     if not is_instance_valid(player):
+        return
+    update_aim()
+    if paused:
         return
     var input := Vector2.ZERO if inventory_open else Input.get_vector("move_left", "move_right", "move_up", "move_down")
     var direction := Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, camera_yaw)
@@ -463,7 +584,7 @@ func _physics_process(delta: float) -> void:
     if use_animation > 0.0 and avatar_ready:
         var progress := 1.0 - use_animation / 0.35
         var weight := sin(progress * PI) * 0.9
-        var hand_goal := player.global_position - visual.global_transform.basis.z * 1.0 + Vector3.UP * 1.05
+        var hand_goal: Vector3 = player.global_position + (aim_ray()["direction"] as Vector3) * 1.35 + Vector3.UP * 1.15
         retargeter.apply_force_pose(hand_goal, weight, "right")
     if secondary_collision != null and natural_gait != null:
         secondary_collision.tick(delta, natural_gait, use_animation > 0.0, "right")
@@ -645,7 +766,7 @@ func animate_directional(delta: float, velocity: Vector3, moving: bool, requeste
 
 func add_item(item: Dictionary) -> bool:
     for index in range(45):
-        if not inventory[index].is_empty() and str(inventory[index][0]["kind"]) == str(item["kind"]):
+        if not inventory[index].is_empty() and str(inventory[index][0]["kind"]) == str(item["kind"]) and str(item["kind"]) != "harvest_tool":
             inventory[index].append(item)
             refresh_ui()
             return true
@@ -656,6 +777,10 @@ func add_item(item: Dictionary) -> bool:
             return true
     return false
 
+func nugget_chance(kind: String, genes: Dictionary) -> float:
+    var base := 1.0 / 20.0 if kind == "copper" else 1.0 / 50.0 if kind == "iron" else 0.0
+    return clampf(base * float(genes.get("yield_multiplier", 1.0)), 0.0, 1.0)
+
 func consume() -> void:
     if inventory[selected].is_empty():
         return
@@ -665,8 +790,7 @@ func consume() -> void:
         return
     inventory[selected].pop_front()
     var genes: Dictionary = item["genes"]
-    var base_chance := 1.0 / 20.0 if kind == "copper" else 1.0 / 50.0
-    var chance := clampf(base_chance * float(genes.get("yield_multiplier", 1.0)), 0.0, 1.0)
+    var chance := nugget_chance(kind, genes)
     if randf() < chance:
         if add_item(world.new_item(kind + "_nugget", {})):
             status_label.text = "Obtained %s nugget!" % kind
@@ -694,7 +818,7 @@ func refresh_ui() -> void:
         var item: Dictionary = inventory[selected][0]
         var genes: Dictionary = item["genes"]
         var kind: String = item["kind"]
-        var chance := (0.05 if kind == "copper" else 0.02 if kind == "iron" else 0.0) * float(genes.get("yield_multiplier", 1.0))
+        var chance := nugget_chance(kind, genes)
         stats_label.text = "%s x%d | Instance #%d | Nugget chance %.1f%%\nCrowding: fewer than %d within %.2fm | Growth x%.2f | Stages %d | Stage ticks %d-%d" % [
             kind, inventory[selected].size(), int(item["id"]), chance * 100.0,
             int(genes.get("crowd_limit", 0)), float(genes.get("crowd_radius", 0.0)),
@@ -717,15 +841,16 @@ func smoke_test() -> void:
     var a: Dictionary = world.new_item("copper", world.random_genes())
     var b: Dictionary = world.new_item("copper", world.random_genes())
     assert(add_item(a) and add_item(b))
-    assert(inventory[0].size() == 2 and int(inventory[0][0]["id"]) != int(inventory[0][1]["id"]))
-    on_slot_pressed(0)
+    assert(holding_harvest_tool())
+    assert(inventory[1].size() == 2 and int(inventory[1][0]["id"]) != int(inventory[1][1]["id"]))
+    on_slot_pressed(1)
     inventory_open = true
-    on_slot_pressed(0)
+    on_slot_pressed(1)
     on_slot_pressed(9)
-    assert(inventory[0].is_empty() and inventory[9].size() == 2)
+    assert(inventory[1].is_empty() and inventory[9].size() == 2)
     on_slot_pressed(9)
-    on_slot_pressed(0)
-    assert(inventory[0].size() == 2 and inventory[9].is_empty())
+    on_slot_pressed(1)
+    assert(inventory[1].size() == 2 and inventory[9].is_empty())
     inventory_open = false
     var grass_cell: Vector2i = world.first_cell("grass")
     var grass_position := Vector3(grass_cell.x * world.TILE_SIZE, 0.0, grass_cell.y * world.TILE_SIZE)
@@ -741,5 +866,12 @@ func smoke_test() -> void:
             assert(int(m["item"]["genes"]["crowd_limit"]) == 4)
             assert(float(m["item"]["genes"]["growth_multiplier"]) == 1.0)
     assert(found)
+    assert(copy_logs_button != null and copy_logs_button.text == "Copy Logs")
+    assert((world as MushroomWorld).diagnostic_text().contains("MushroomGame performance diagnostics"))
+    set_simulation_paused(true)
+    assert(paused and get_tree().paused and pause_panel.visible)
+    assert(world.process_mode == Node.PROCESS_MODE_PAUSABLE)
+    set_simulation_paused(false)
+    assert(not paused and not get_tree().paused and not pause_panel.visible)
     print("MUSHROOM_SMOKE_PASS")
     get_tree().quit(0)
