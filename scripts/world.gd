@@ -30,6 +30,10 @@ var grass_material: StandardMaterial3D
 var spawn_census: Array[Dictionary] = []
 var terrain_deformation: Dictionary = {}
 var terrain_batches: Dictionary = {}
+const SPREAD_TICKS_MIN := 2
+const SPREAD_TICKS_MAX := 8
+const SPREAD_RADIUS := 1.45
+const SPREAD_ATTEMPTS := 12
 
 func _ready() -> void:
     rng.randomize()
@@ -135,7 +139,7 @@ func generate_chunk(coord: Vector2i) -> void:
             spawn_census.append({"cell": cell, "surface": surface_kind, "count": count, "kind": mushroom_kind})
             for i in range(count):
                 var position := Vector3(cell.x * TILE_SIZE + rng.randf_range(-0.75, 0.75), 0.0, cell.y * TILE_SIZE + rng.randf_range(-0.75, 0.75))
-                spawn_mushroom(position, mushroom_kind, random_genes(), rng.randi_range(0, STAGES - 1))
+                spawn_mushroom(position, mushroom_kind, random_genes(), rng.randi_range(0, STAGES - 1), true)
 
 func random_genes() -> Dictionary:
     # Independent alleles; even a six-member cluster can consist of four-limit individuals.
@@ -151,7 +155,7 @@ func new_item(kind: String, genes: Dictionary) -> Dictionary:
     next_id += 1
     return item
 
-func spawn_mushroom(at: Vector3, kind: String, genes: Dictionary, stage: int = 0) -> Dictionary:
+func spawn_mushroom(at: Vector3, kind: String, genes: Dictionary, stage: int = 0, generated: bool = false) -> Dictionary:
     var item := new_item(kind, genes)
     var root := Node3D.new()
     root.position = at
@@ -176,7 +180,7 @@ func spawn_mushroom(at: Vector3, kind: String, genes: Dictionary, stage: int = 0
         spot.height = 0.045
         primitive(root, spot, Color(0.13, 0.48, 0.72) if kind == "copper" else Color(0.95, 0.46, 0.12), Vector3(rng.randf_range(-0.19, 0.19), 0.54, rng.randf_range(-0.19, 0.19)))
     var stage_count := maxi(1, int(genes.get("stages", STAGES)))
-    var data := {"item": item, "node": root, "stage": clampi(stage, 0, stage_count - 1), "ticks": 0, "next_ticks": roll_stage_ticks(genes)}
+    var data := {"item": item, "node": root, "stage": clampi(stage, 0, stage_count - 1), "ticks": 0, "next_ticks": roll_stage_ticks(genes), "generated": generated, "spread_ticks": 0, "next_spread_ticks": rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX)}
     mushrooms.append(data)
     resize_mushroom(data)
     return item
@@ -193,6 +197,10 @@ func resize_mushroom(data: Dictionary) -> void:
     (data["node"] as Node3D).scale = Vector3.ONE * lerpf(0.45, 1.0, progress)
 
 func growth_tick() -> void:
+    # Snapshot: newly spread mushrooms cannot spread again during the same tick.
+    for data in mushrooms.duplicate():
+        if not bool(data.get("generated", false)) and int(data["stage"]) >= int(data["item"]["genes"].get("stages", STAGES)) - 1:
+            spread_tick(data)
     for data in mushrooms:
         var genes: Dictionary = data["item"]["genes"]
         if int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
@@ -214,6 +222,47 @@ func growth_tick() -> void:
             data["next_ticks"] = roll_stage_ticks(genes)
             resize_mushroom(data)
 
+# SPREAD-01: Only player-planted and spread offspring reproduce. A mature
+# individual needs free crowding capacity, a valid dirt/mud site, and a
+# randomized timer. Offspring inherit genes without modification.
+func crowd_count(position: Vector3, radius: float, excluded_id: int = -1) -> int:
+    var count := 0
+    for data in mushrooms:
+        if int(data["item"]["id"]) == excluded_id:
+            continue
+        if (data["node"] as Node3D).position.distance_to(position) <= radius:
+            count += 1
+    return count
+
+func valid_spread_location(position: Vector3, parent: Dictionary) -> bool:
+    if surface_at(position) not in ["dirt", "mud"]:
+        return false
+    var genes: Dictionary = parent["item"]["genes"]
+    if crowd_count(position, 0.48) > 0:
+        return false
+    return crowd_count(position, float(genes.get("crowd_radius", CROWD_RADIUS))) < int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT))
+
+func spread_tick(parent: Dictionary) -> void:
+    var genes: Dictionary = parent["item"]["genes"]
+    var center: Vector3 = (parent["node"] as Node3D).position
+    if crowd_count(center, float(genes.get("crowd_radius", CROWD_RADIUS)), int(parent["item"]["id"])) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+        return
+    var candidates: Array[Vector3] = []
+    for attempt in range(SPREAD_ATTEMPTS):
+        var angle := rng.randf_range(0.0, TAU)
+        var distance := rng.randf_range(0.65, SPREAD_RADIUS)
+        var candidate := center + Vector3(cos(angle) * distance, 0, sin(angle) * distance)
+        if valid_spread_location(candidate, parent):
+            candidates.append(candidate)
+    if candidates.is_empty():
+        return
+    parent["spread_ticks"] = int(parent["spread_ticks"]) + 1
+    if int(parent["spread_ticks"]) < int(parent["next_spread_ticks"]):
+        return
+    parent["spread_ticks"] = 0
+    parent["next_spread_ticks"] = rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX)
+    spawn_mushroom(candidates[rng.randi_range(0, candidates.size() - 1)], str(parent["item"]["kind"]), genes.duplicate(true))
+
 func cell_at(position: Vector3) -> Vector2i:
     return Vector2i(roundi(position.x / TILE_SIZE), roundi(position.z / TILE_SIZE))
 
@@ -225,6 +274,29 @@ func first_cell(surface: String) -> Vector2i:
         if tiles[cell] == surface:
             return cell
     return Vector2i.ZERO
+
+func crosshair_target(origin: Vector3, direction: Vector3, reach: float = 4.5) -> Dictionary:
+    var closest := {}
+    var nearest := reach
+    var forward := direction.normalized()
+    for data in mushrooms:
+        var point: Vector3 = (data["node"] as Node3D).global_position + Vector3.UP * 0.32
+        var projection := (point - origin).dot(forward)
+        if projection < 0.0 or projection > reach:
+            continue
+        var miss := (point - (origin + forward * projection)).length()
+        if miss <= 0.40 and projection < nearest:
+            nearest = projection
+            closest = data
+    return closest
+
+func cell_at_crosshair(origin: Vector3, direction: Vector3, reach: float = 6.0) -> Vector3:
+    if direction.y >= -0.01:
+        return Vector3.INF
+    var distance := -origin.y / direction.y
+    if distance <= 0.0 or distance > reach:
+        return Vector3.INF
+    return origin + direction * distance
 
 func peek_nearest(position: Vector3, facing: Vector3, reach: float = 2.1) -> Dictionary:
     var closest := {}
@@ -273,8 +345,7 @@ func footprint(at: Vector3, mud: bool, facing: float) -> void:
         return
     if not terrain_deformation.has(cell):
         terrain_deformation[cell] = {"stamps": [], "mesh": null}
-        var multi: MultiMesh = (batch["batch"] as MultiMeshInstance3D).multimesh
-        multi.set_instance_transform(int(batch["index"]), Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3.ZERO))
+        # Preserve the underlying solid tile; never erase its MultiMesh instance.
     var data: Dictionary = terrain_deformation[cell]
     var local := Vector2(at.x - cell.x * TILE_SIZE, at.z - cell.y * TILE_SIZE)
     data["stamps"].append({"point": local, "facing": facing, "depth": footprint_depth(mud)})
@@ -311,7 +382,7 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     for z in range(RESOLUTION + 1):
         for x in range(RESOLUTION + 1):
             var local := Vector2((float(x) / RESOLUTION - 0.5) * TILE_SIZE, (float(z) / RESOLUTION - 0.5) * TILE_SIZE)
-            vertices.append(Vector3(local.x, terrain_height(cell, local), local.y))
+            vertices.append(Vector3(local.x, 0.008 + terrain_height(cell, local), local.y))
             normals.append(Vector3.UP)
     for z in range(RESOLUTION):
         for x in range(RESOLUTION):
@@ -325,7 +396,9 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
     var instance := MeshInstance3D.new()
     instance.mesh = mesh
-    instance.material_override = surface_materials[batch["kind"]]
+    var footprint_material: StandardMaterial3D = surface_materials[batch["kind"]].duplicate()
+    footprint_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+    instance.material_override = footprint_material
     instance.position = Vector3(cell.x * TILE_SIZE, 0.0, cell.y * TILE_SIZE)
     batch["chunk"].add_child(instance)
     data["mesh"] = instance
