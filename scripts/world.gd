@@ -290,9 +290,9 @@ func terrain_height(cell: Vector2i, local: Vector2) -> float:
         var point: Vector2 = stamp["point"]
         var delta := (local - point).rotated(-float(stamp["facing"]))
         for side in [-0.10, 0.10]:
-            var x := (delta.x - side) / 0.13
-            var y := delta.y / 0.23
-            var distance := x * x + y * y
+            var x: float = (delta.x - float(side)) / 0.13
+            var y: float = delta.y / 0.23
+            var distance: float = x * x + y * y
             if distance < 1.0:
                 depth = maxf(depth, float(stamp["depth"]) * pow(1.0 - distance, 2.0))
     return -depth
