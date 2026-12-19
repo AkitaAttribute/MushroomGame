@@ -231,16 +231,16 @@ func advance_mushroom(data: Dictionary) -> void:
         if not bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
             spread_tick(data)
         if int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
-            continue
+            return
         var crowd := 0
         var radius := float(genes.get("crowd_radius", CROWD_RADIUS))
         for other in mushrooms:
             if other == data:
-                continue
+                return
             if (other["node"] as Node3D).position.distance_to((data["node"] as Node3D).position) <= radius:
                 crowd += 1
         if crowd >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
-            continue
+            return
         data["ticks"] = int(data["ticks"]) + 1
         var multiplier := maxf(0.05, float(genes.get("growth_multiplier", 1.0)))
         if int(data["ticks"]) >= maxi(1, ceili(float(data["next_ticks"]) / multiplier)):
