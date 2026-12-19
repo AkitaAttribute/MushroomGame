@@ -236,7 +236,7 @@ func advance_mushroom(data: Dictionary) -> void:
         var radius := float(genes.get("crowd_radius", CROWD_RADIUS))
         for other in mushrooms:
             if other == data:
-                return
+                continue
             if (other["node"] as Node3D).position.distance_to((data["node"] as Node3D).position) <= radius:
                 crowd += 1
         if crowd >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
