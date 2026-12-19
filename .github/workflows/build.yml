@@ -117,6 +117,14 @@ jobs:
           grep -Fq ITERATION3_PASS /tmp/iteration3.log
           if grep -E "SCRIPT ERROR:|Parse Error:|Compile Error:" /tmp/iteration3.log; then exit 1; fi
 
+      - name: Iteration 4 Godot acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 90s godot --headless --path . --script res://checklist/iteration_4.gd 2>&1 | tee /tmp/iteration4.log
+          grep -Fq ITERATION4_PASS /tmp/iteration4.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|Compile Error:" /tmp/iteration4.log; then exit 1; fi
+
       - name: Runtime smoke test
         shell: bash
         run: |
