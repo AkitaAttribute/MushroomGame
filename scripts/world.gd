@@ -21,7 +21,10 @@ var tiles: Dictionary = {}
 var mushrooms: Array[Dictionary] = []
 var footprints: Array[Node3D] = []
 var generated_chunks: Dictionary = {}
-var tick_clock := 0.0
+var growth_timer: Timer
+var pending_growth: Array[Dictionary] = []
+var growth_cursor := 0
+const GROWTH_BUDGET := 24
 var next_id := 1
 var terrain_root: Node3D
 var fungus_root: Node3D
@@ -40,6 +43,11 @@ func _ready() -> void:
     for kind in ["dirt", "mud", "grass"]:
         surface_materials[kind] = material(DIRT_COLOR if kind == "dirt" else (MUD_COLOR if kind == "mud" else GRASS_COLOR))
     grass_material = material(GRASS_COLOR.lightened(0.15))
+    growth_timer = Timer.new()
+    growth_timer.wait_time = TICK_SECONDS
+    growth_timer.autostart = true
+    growth_timer.timeout.connect(on_growth_timeout)
+    add_child(growth_timer)
     terrain_root = Node3D.new()
     terrain_root.name = "Terrain"
     add_child(terrain_root)
@@ -50,11 +58,27 @@ func _ready() -> void:
         for z in range(-TEST_RADIUS, TEST_RADIUS + 1):
             generate_chunk(Vector2i(x, z))
 
-func _process(delta: float) -> void:
-    tick_clock += delta
-    while tick_clock >= TICK_SECONDS:
-        tick_clock -= TICK_SECONDS
-        growth_tick()
+func _process(_delta: float) -> void:
+    # Bounded work per frame; the timer queues growth rather than blocking the frame.
+    process_growth_batch()
+
+func on_growth_timeout() -> void:
+    # A timer event schedules one generation of work, never a synchronous sweep.
+    if pending_growth.is_empty():
+        pending_growth = mushrooms.duplicate()
+        growth_cursor = 0
+
+func process_growth_batch() -> void:
+    var budget := GROWTH_BUDGET
+    while budget > 0 and growth_cursor < pending_growth.size():
+        var data: Dictionary = pending_growth[growth_cursor]
+        growth_cursor += 1
+        budget -= 1
+        if mushrooms.has(data):
+            advance_mushroom(data)
+    if growth_cursor >= pending_growth.size():
+        pending_growth.clear()
+        growth_cursor = 0
 
 func material(color: Color) -> StandardMaterial3D:
     var mat := StandardMaterial3D.new()
@@ -197,12 +221,15 @@ func resize_mushroom(data: Dictionary) -> void:
     (data["node"] as Node3D).scale = Vector3.ONE * lerpf(0.45, 1.0, progress)
 
 func growth_tick() -> void:
-    # Snapshot: newly spread mushrooms cannot spread again during the same tick.
+    # Deterministic test helper. Runtime uses on_growth_timeout/process_growth_batch.
     for data in mushrooms.duplicate():
-        if not bool(data.get("generated", false)) and int(data["stage"]) >= int(data["item"]["genes"].get("stages", STAGES)) - 1:
-            spread_tick(data)
-    for data in mushrooms:
+        if mushrooms.has(data):
+            advance_mushroom(data)
+
+func advance_mushroom(data: Dictionary) -> void:
         var genes: Dictionary = data["item"]["genes"]
+        if not bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
+            spread_tick(data)
         if int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
             continue
         var crowd := 0
@@ -368,6 +395,8 @@ func terrain_height(cell: Vector2i, local: Vector2) -> float:
                 depth = maxf(depth, float(stamp["depth"]) * pow(1.0 - distance, 2.0))
     return -depth
 
+# CL3-01: Footprints are small localized marks. Never overlay or recolor
+# an entire tile; the original MultiMesh and surface material stay unchanged.
 func rebuild_deformed_tile(cell: Vector2i) -> void:
     var batch: Dictionary = terrain_batches[cell]
     var data: Dictionary = terrain_deformation[cell]
@@ -378,16 +407,27 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     var vertices := PackedVector3Array()
     var normals := PackedVector3Array()
     var indices := PackedInt32Array()
-    const RESOLUTION := 32
-    for z in range(RESOLUTION + 1):
-        for x in range(RESOLUTION + 1):
-            var local := Vector2((float(x) / RESOLUTION - 0.5) * TILE_SIZE, (float(z) / RESOLUTION - 0.5) * TILE_SIZE)
-            vertices.append(Vector3(local.x, 0.008 + terrain_height(cell, local), local.y))
+    var color := DIRT_COLOR if batch["kind"] == "dirt" else MUD_COLOR
+    var footprint_material := StandardMaterial3D.new()
+    footprint_material.albedo_color = color.darkened(0.22)
+    footprint_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+    for stamp in data["stamps"]:
+        var origin: Vector2 = stamp["point"]
+        var angle: float = stamp["facing"]
+        var depth: float = stamp["depth"]
+        for side in [-0.10, 0.10]:
+            var offset := vertices.size()
+            var local_center := origin + Vector2(float(side), 0.0).rotated(angle)
+            # A narrow imprint, not a full tile-sized mesh.
+            vertices.append(Vector3(local_center.x, 0.012 - depth, local_center.y))
             normals.append(Vector3.UP)
-    for z in range(RESOLUTION):
-        for x in range(RESOLUTION):
-            var a := z * (RESOLUTION + 1) + x
-            indices.append_array(PackedInt32Array([a, a + RESOLUTION + 1, a + 1, a + 1, a + RESOLUTION + 1, a + RESOLUTION + 2]))
+            for k in range(17):
+                var theta := TAU * float(k) / 16.0
+                var local := local_center + Vector2(cos(theta) * 0.13, sin(theta) * 0.23).rotated(angle)
+                vertices.append(Vector3(local.x, 0.012, local.y))
+                normals.append(Vector3.UP)
+            for k in range(16):
+                indices.append_array(PackedInt32Array([offset, offset + k + 1, offset + k + 2]))
     var arrays := []
     arrays.resize(Mesh.ARRAY_MAX)
     arrays[Mesh.ARRAY_VERTEX] = vertices
@@ -396,8 +436,6 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
     var instance := MeshInstance3D.new()
     instance.mesh = mesh
-    var footprint_material: StandardMaterial3D = surface_materials[batch["kind"]].duplicate()
-    footprint_material.cull_mode = BaseMaterial3D.CULL_DISABLED
     instance.material_override = footprint_material
     instance.position = Vector3(cell.x * TILE_SIZE, 0.0, cell.y * TILE_SIZE)
     batch["chunk"].add_child(instance)

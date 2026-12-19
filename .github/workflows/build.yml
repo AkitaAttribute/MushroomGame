@@ -106,6 +106,17 @@ jobs:
           grep -Fq ITERATION2_PASS /tmp/iteration2.log
           if grep -E "SCRIPT ERROR:|Parse Error:|Compile Error:" /tmp/iteration2.log; then exit 1; fi
 
+      - name: Iteration 3 structural acceptance
+        run: python3 checklist/verify_iteration_3.py
+
+      - name: Iteration 3 Godot acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 90s godot --headless --path . --script res://checklist/iteration_3.gd 2>&1 | tee /tmp/iteration3.log
+          grep -Fq ITERATION3_PASS /tmp/iteration3.log
+          if grep -E "SCRIPT ERROR:|Parse Error:|Compile Error:" /tmp/iteration3.log; then exit 1; fi
+
       - name: Runtime smoke test
         shell: bash
         run: |

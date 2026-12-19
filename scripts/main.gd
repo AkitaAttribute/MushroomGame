@@ -97,6 +97,7 @@ func _ready() -> void:
         InputMap.action_add_event(key_name, key)
     for i in range(45):
         inventory.append([])
+    inventory[0].append({"id": -1, "kind": "harvest_tool", "genes": {}})
     build_scene()
     build_ui()
     refresh_ui()
@@ -273,7 +274,7 @@ func build_ui() -> void:
     layer.add_child(hud)
     status_label = Label.new()
     status_label.position = Vector2(14, 12)
-    status_label.text = "WASD Move  |  Space Jump  |  E Harvest / Plant  |  Left Click Consume  |  R Next Mushroom  |  Tab Inventory"
+    status_label.text = "WASD Move | Space Jump | E Harvest (tool) / Plant (mushroom) | Left Click Consume | Tab Inventory"
     hud.add_child(status_label)
     var stats_background := PanelContainer.new()
     stats_background.position = Vector2(14, 42)
@@ -385,7 +386,7 @@ func update_aim() -> void:
                 highlighted.material_overlay = highlight_material
                 break
         return
-    if inventory[selected].is_empty():
+    if inventory[selected].is_empty() or str(inventory[selected][0]["kind"]) not in ["copper", "iron"]:
         return
     var point: Vector3 = world.cell_at_crosshair(ray["origin"], ray["direction"])
     if point.is_finite() and world.surface_at(point) in ["dirt", "mud"]:
@@ -410,7 +411,7 @@ func on_slot_pressed(index: int) -> void:
         if inventory[index].is_empty():
             inventory[index] = held_stack
             held_stack = []
-        elif str(inventory[index][0]["kind"]) == str(held_stack[0]["kind"]):
+        elif str(inventory[index][0]["kind"]) == str(held_stack[0]["kind"]) and str(held_stack[0]["kind"]) != "harvest_tool":
             inventory[index].append_array(held_stack)
             held_stack = []
         else:
@@ -471,11 +472,17 @@ func _input(event: InputEvent) -> void:
             selected = i
             refresh_ui()
 
+func holding_harvest_tool() -> bool:
+    return not inventory[selected].is_empty() and str(inventory[selected][0]["kind"]) == "harvest_tool"
+
 func interact() -> void:
     var ray := aim_ray()
     var target_data: Dictionary = world.crosshair_target(ray["origin"], ray["direction"])
     var target: Dictionary = {} if target_data.is_empty() else target_data["item"]
     if not target.is_empty():
+        if not holding_harvest_tool():
+            status_label.text = "Equip the harvest tool to collect mushrooms."
+            return
         if add_item(target):
             use_animation = 0.35
             world.remove_item(int(target["id"]))
@@ -738,7 +745,7 @@ func animate_directional(delta: float, velocity: Vector3, moving: bool, requeste
 
 func add_item(item: Dictionary) -> bool:
     for index in range(45):
-        if not inventory[index].is_empty() and str(inventory[index][0]["kind"]) == str(item["kind"]):
+        if not inventory[index].is_empty() and str(inventory[index][0]["kind"]) == str(item["kind"]) and str(item["kind"]) != "harvest_tool":
             inventory[index].append(item)
             refresh_ui()
             return true
@@ -813,15 +820,16 @@ func smoke_test() -> void:
     var a: Dictionary = world.new_item("copper", world.random_genes())
     var b: Dictionary = world.new_item("copper", world.random_genes())
     assert(add_item(a) and add_item(b))
-    assert(inventory[0].size() == 2 and int(inventory[0][0]["id"]) != int(inventory[0][1]["id"]))
-    on_slot_pressed(0)
+    assert(holding_harvest_tool())
+    assert(inventory[1].size() == 2 and int(inventory[1][0]["id"]) != int(inventory[1][1]["id"]))
+    on_slot_pressed(1)
     inventory_open = true
-    on_slot_pressed(0)
+    on_slot_pressed(1)
     on_slot_pressed(9)
-    assert(inventory[0].is_empty() and inventory[9].size() == 2)
+    assert(inventory[1].is_empty() and inventory[9].size() == 2)
     on_slot_pressed(9)
-    on_slot_pressed(0)
-    assert(inventory[0].size() == 2 and inventory[9].is_empty())
+    on_slot_pressed(1)
+    assert(inventory[1].size() == 2 and inventory[9].is_empty())
     inventory_open = false
     var grass_cell: Vector2i = world.first_cell("grass")
     var grass_position := Vector3(grass_cell.x * world.TILE_SIZE, 0.0, grass_cell.y * world.TILE_SIZE)
