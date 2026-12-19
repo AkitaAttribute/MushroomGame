@@ -34,7 +34,7 @@ func run_checks() -> void:
     expect(absf(counts["grass"] / n - 0.2) < 0.05, "WORLD-02", "20% grass")
     expect(w.surface_materials.size() == 3, "WORLD-02", "three surface materials")
     var original := w.mushrooms.duplicate()
-    var eligible := counts["dirt"] + counts["mud"]
+    var eligible: int = int(counts["dirt"]) + int(counts["mud"])
     expect(absf(float(w.spawn_census.size()) / eligible - 0.02) < 0.015, "SPAWN-01", "eligible spawn rate")
     for cluster in w.spawn_census:
         var size := int(cluster["count"])
