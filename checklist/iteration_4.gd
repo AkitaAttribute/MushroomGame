@@ -65,6 +65,9 @@ func run() -> void:
         var position := center + Vector3(cos(angle) * 0.55, 0, sin(angle) * 0.55)
         var blocker := w.spawn_mushroom(position, "iron", genes, 2, true)
         blockers.append(blocker)
+    # Force a reproduction attempt: normal intervening ticks now skip costly scans.
+    parent["next_spread_ticks"] = 1
+    parent["spread_ticks"] = 0
     w.spread_tick(parent)
     check(bool(parent.get("spread_dormant", false)), "CL4-03 no-target dormant state")
     w.pending_growth.clear()
