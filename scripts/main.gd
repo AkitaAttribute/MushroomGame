@@ -556,7 +556,7 @@ func _physics_process(delta: float) -> void:
     if use_animation > 0.0 and avatar_ready:
         var progress := 1.0 - use_animation / 0.35
         var weight := sin(progress * PI) * 0.9
-        var hand_goal := player.global_position + aim_ray()["direction"] * 1.35 + Vector3.UP * 1.15
+        var hand_goal: Vector3 = player.global_position + (aim_ray()["direction"] as Vector3) * 1.35 + Vector3.UP * 1.15
         retargeter.apply_force_pose(hand_goal, weight, "right")
     if secondary_collision != null and natural_gait != null:
         secondary_collision.tick(delta, natural_gait, use_animation > 0.0, "right")
