@@ -27,6 +27,9 @@ var terrain_root: Node3D
 var fungus_root: Node3D
 var surface_materials: Dictionary = {}
 var grass_material: StandardMaterial3D
+var spawn_census: Array[Dictionary] = []
+var terrain_deformation: Dictionary = {}
+var terrain_batches: Dictionary = {}
 
 func _ready() -> void:
     rng.randomize()
@@ -85,6 +88,7 @@ func generate_chunk(coord: Vector2i) -> void:
     chunk.name = "Chunk_%d_%d" % [coord.x, coord.y]
     terrain_root.add_child(chunk)
     var batches := {"dirt": [], "mud": [], "grass": []}
+    var batch_cells := {"dirt": [], "mud": [], "grass": []}
     var tufts: Array = []
     var eligible: Array[Vector2i] = []
     for ix in range(CHUNK_SIZE):
@@ -95,6 +99,7 @@ func generate_chunk(coord: Vector2i) -> void:
             tiles[cell] = kind
             var center := Vector3(cell.x * TILE_SIZE, -0.1, cell.y * TILE_SIZE)
             batches[kind].append(Transform3D(Basis.IDENTITY, center))
+            batch_cells[kind].append(cell)
             if kind == "grass":
                 for blade in range(5):
                     var blade_scale := Vector3(rng.randf_range(0.75, 1.20), rng.randf_range(0.75, 1.50), rng.randf_range(0.75, 1.20))
@@ -107,6 +112,10 @@ func generate_chunk(coord: Vector2i) -> void:
     tile_mesh.size = Vector3(TILE_SIZE, 0.2, TILE_SIZE)
     for kind in batches:
         make_instances(chunk, tile_mesh, batches[kind], surface_materials[kind])
+        if not batches[kind].is_empty():
+            var batch: MultiMeshInstance3D = chunk.get_child(chunk.get_child_count() - 1)
+            for i in range(batch_cells[kind].size()):
+                terrain_batches[batch_cells[kind][i]] = {"batch": batch, "index": i, "transform": batches[kind][i], "kind": kind, "chunk": chunk}
     var grass_mesh := PrismMesh.new()
     grass_mesh.size = Vector3(0.11, 0.25, 0.10)
     make_instances(chunk, grass_mesh, tufts, grass_material)
@@ -123,6 +132,7 @@ func generate_chunk(coord: Vector2i) -> void:
             var surface_kind: String = tiles[cell]
             var count := rng.randi_range(4, 6) if surface_kind == "mud" else rng.randi_range(2, 4)
             var mushroom_kind := "copper" if rng.randf() < 0.5 else "iron"
+            spawn_census.append({"cell": cell, "surface": surface_kind, "count": count, "kind": mushroom_kind})
             for i in range(count):
                 var position := Vector3(cell.x * TILE_SIZE + rng.randf_range(-0.75, 0.75), 0.0, cell.y * TILE_SIZE + rng.randf_range(-0.75, 0.75))
                 spawn_mushroom(position, mushroom_kind, random_genes(), rng.randi_range(0, STAGES - 1))
@@ -249,26 +259,73 @@ func plant(position: Vector3, item: Dictionary) -> bool:
     spawn_mushroom(ground_position, str(item["kind"]), planted_genes())
     return true
 
+# WORLD-03: Replace the instanced flat tile with a tessellated, physically
+# depressed top surface. Mud stamps are deeper than dirt stamps.
+func footprint_depth(mud: bool) -> float:
+    return 0.065 if mud else 0.025
+
 func footprint(at: Vector3, mud: bool, facing: float) -> void:
-    var root := Node3D.new()
-    root.position = Vector3(at.x, 0.012, at.z)
-    root.rotation.y = facing
-    add_child(root)
-    for side in [-0.10, 0.10]:
-        var imprint := SphereMesh.new()
-        imprint.radius = 0.12 if mud else 0.105
-        imprint.height = 0.025 if mud else 0.012
-        imprint.radial_segments = 7
-        imprint.rings = 2
-        primitive(root, imprint, MUD_COLOR.darkened(0.4) if mud else DIRT_COLOR.darkened(0.23), Vector3(side, 0, 0))
-        # A raised rim around the darker mud depression communicates depth.
-        if mud:
-            var rim := TorusMesh.new()
-            rim.inner_radius = 0.107
-            rim.outer_radius = 0.125
-            rim.rings = 6
-            rim.ring_segments = 8
-            primitive(root, rim, MUD_COLOR.lightened(0.1), Vector3(side, 0.007, 0))
-    footprints.append(root)
-    if footprints.size() > 240:
-        footprints.pop_front().queue_free()
+    var cell := cell_at(at)
+    if not terrain_batches.has(cell):
+        return
+    var batch: Dictionary = terrain_batches[cell]
+    if (mud and batch["kind"] != "mud") or (not mud and batch["kind"] != "dirt"):
+        return
+    if not terrain_deformation.has(cell):
+        terrain_deformation[cell] = {"stamps": [], "mesh": null}
+        var multi: MultiMesh = (batch["batch"] as MultiMeshInstance3D).multimesh
+        multi.set_instance_transform(int(batch["index"]), Transform3D(Basis.IDENTITY.scaled(Vector3.ZERO), Vector3.ZERO))
+    var data: Dictionary = terrain_deformation[cell]
+    var local := Vector2(at.x - cell.x * TILE_SIZE, at.z - cell.y * TILE_SIZE)
+    data["stamps"].append({"point": local, "facing": facing, "depth": footprint_depth(mud)})
+    if data["stamps"].size() > 12:
+        data["stamps"].pop_front()
+    rebuild_deformed_tile(cell)
+
+func terrain_height(cell: Vector2i, local: Vector2) -> float:
+    if not terrain_deformation.has(cell):
+        return 0.0
+    var depth := 0.0
+    for stamp in terrain_deformation[cell]["stamps"]:
+        var point: Vector2 = stamp["point"]
+        var delta := (local - point).rotated(-float(stamp["facing"]))
+        for side in [-0.10, 0.10]:
+            var x := (delta.x - side) / 0.13
+            var y := delta.y / 0.23
+            var distance := x * x + y * y
+            if distance < 1.0:
+                depth = maxf(depth, float(stamp["depth"]) * pow(1.0 - distance, 2.0))
+    return -depth
+
+func rebuild_deformed_tile(cell: Vector2i) -> void:
+    var batch: Dictionary = terrain_batches[cell]
+    var data: Dictionary = terrain_deformation[cell]
+    var previous: MeshInstance3D = data["mesh"]
+    if is_instance_valid(previous):
+        previous.queue_free()
+    var mesh := ArrayMesh.new()
+    var vertices := PackedVector3Array()
+    var normals := PackedVector3Array()
+    var indices := PackedInt32Array()
+    const RESOLUTION := 32
+    for z in range(RESOLUTION + 1):
+        for x in range(RESOLUTION + 1):
+            var local := Vector2((float(x) / RESOLUTION - 0.5) * TILE_SIZE, (float(z) / RESOLUTION - 0.5) * TILE_SIZE)
+            vertices.append(Vector3(local.x, terrain_height(cell, local), local.y))
+            normals.append(Vector3.UP)
+    for z in range(RESOLUTION):
+        for x in range(RESOLUTION):
+            var a := z * (RESOLUTION + 1) + x
+            indices.append_array(PackedInt32Array([a, a + 1, a + RESOLUTION + 1, a + 1, a + RESOLUTION + 2, a + RESOLUTION + 1]))
+    var arrays := []
+    arrays.resize(Mesh.ARRAY_MAX)
+    arrays[Mesh.ARRAY_VERTEX] = vertices
+    arrays[Mesh.ARRAY_NORMAL] = normals
+    arrays[Mesh.ARRAY_INDEX] = indices
+    mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+    var instance := MeshInstance3D.new()
+    instance.mesh = mesh
+    instance.material_override = surface_materials[batch["kind"]]
+    instance.position = Vector3(cell.x * TILE_SIZE, 0.0, cell.y * TILE_SIZE)
+    batch["chunk"].add_child(instance)
+    data["mesh"] = instance

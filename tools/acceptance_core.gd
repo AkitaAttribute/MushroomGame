@@ -34,6 +34,20 @@ func run_checks() -> void:
     expect(absf(counts["grass"] / n - 0.2) < 0.05, "WORLD-02", "20% grass")
     expect(w.surface_materials.size() == 3, "WORLD-02", "three surface materials")
     var original := w.mushrooms.duplicate()
+    var eligible := counts["dirt"] + counts["mud"]
+    expect(absf(float(w.spawn_census.size()) / eligible - 0.02) < 0.015, "SPAWN-01", "eligible spawn rate")
+    for cluster in w.spawn_census:
+        var size := int(cluster["count"])
+        var surface := str(cluster["surface"])
+        expect((size >= 4 and size <= 6) if surface == "mud" else (size >= 2 and size <= 4), "SPAWN-02", "per-surface cluster sizes")
+    var dirt_stamp := w.first_cell("dirt")
+    var mud_stamp := w.first_cell("mud")
+    var dirt_pos := Vector3(dirt_stamp.x * w.TILE_SIZE, 0, dirt_stamp.y * w.TILE_SIZE)
+    var mud_pos := Vector3(mud_stamp.x * w.TILE_SIZE, 0, mud_stamp.y * w.TILE_SIZE)
+    w.footprint(dirt_pos, false, 0.0)
+    w.footprint(mud_pos, true, 0.0)
+    expect(w.terrain_deformation.has(dirt_stamp) and w.terrain_deformation.has(mud_stamp), "WORLD-03", "both terrains deform")
+    expect(w.terrain_height(mud_stamp, Vector2(-0.1, 0)) < w.terrain_height(dirt_stamp, Vector2(-0.1, 0)), "WORLD-03", "mud deeper than dirt")
     for m in original:
         expect(w.surface_at((m["node"] as Node3D).position) != "grass", "SPAWN-01", "no grass spawn")
         expect(str(m["item"]["kind"]) in ["copper", "iron"], "SPAWN-02", "valid mushroom kind")

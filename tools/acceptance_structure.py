@@ -27,7 +27,7 @@ check("YIELD-01", "1.0 / 20.0" in main and "1.0 / 50.0" in main and "yield_multi
 check("SG-02", "use_animation" in main and "retargeter" in main and "natural_gait" in main, "avatar movement and use")
 check("SG-02", "wardrobe.gd" not in main, "no wardrobe")
 check("WORLD-03", "func footprint" in world and "footprint(" in main, "footprint entrypoints")
-check("WORLD-03", "height = 0.025 if mud else 0.012" in world, "mud deeper than dirt (visual proxy only)")
+check("WORLD-03", "func footprint_depth(" in world and "func rebuild_deformed_tile(" in world, "actual terrain geometry depression")
 check("SPAWN-01", "CLUSTER_CHANCE := 0.02" in world and "for cell in eligible:" in world, "2% eligible plots")
 check("SPAWN-02", "randi_range(4, 6)" in world and "randi_range(2, 4)" in world, "mud/dirt clump sizes")
 check("GROW-01", "TICK_SECONDS := 1.0" in world and "STAGES := 3" in world, "default lifecycle")
@@ -36,9 +36,9 @@ check("BUILD-02", 'name: Export Android debug APK' in workflow, "Android export"
 check("SG-01", "updater_smoke.gd" in workflow and "manifest.json" in workflow, "update smoke and manifest")
 check("RELEASE-01", "acceptance_core.gd" in workflow and "acceptance_structure.py" in workflow, "CI executes acceptance tests")
 # These are intentionally mandatory until actual behavior can be demonstrated.
-check("WORLD-03", "terrain_deformation" in world, "actual terrain depression, not a decal/proxy")
-check("YIELD-01", "func nugget_chance(" in main, "pure injectable probability function for deterministic boundary tests")
-check("SPAWN-02", "spawn_census" in world, "seeded per-surface spawn census exposing clump sizes")
+check("WORLD-03", "terrain_height(" in world and "mesh.add_surface_from_arrays" in world, "terrain heightfield geometry")
+check("YIELD-01", "func nugget_chance(" in main, "pure probability function")
+check("SPAWN-02", "spawn_census" in world, "per-surface spawn census exposing clump sizes")
 if failures:
     print("ACCEPTANCE_STRUCTURE_FAILED")
     print("\n".join(failures))

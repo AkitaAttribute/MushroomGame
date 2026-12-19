@@ -656,6 +656,10 @@ func add_item(item: Dictionary) -> bool:
             return true
     return false
 
+func nugget_chance(kind: String, genes: Dictionary) -> float:
+    var base := 1.0 / 20.0 if kind == "copper" else 1.0 / 50.0 if kind == "iron" else 0.0
+    return clampf(base * float(genes.get("yield_multiplier", 1.0)), 0.0, 1.0)
+
 func consume() -> void:
     if inventory[selected].is_empty():
         return
@@ -665,8 +669,7 @@ func consume() -> void:
         return
     inventory[selected].pop_front()
     var genes: Dictionary = item["genes"]
-    var base_chance := 1.0 / 20.0 if kind == "copper" else 1.0 / 50.0
-    var chance := clampf(base_chance * float(genes.get("yield_multiplier", 1.0)), 0.0, 1.0)
+    var chance := nugget_chance(kind, genes)
     if randf() < chance:
         if add_item(world.new_item(kind + "_nugget", {})):
             status_label.text = "Obtained %s nugget!" % kind
@@ -694,7 +697,7 @@ func refresh_ui() -> void:
         var item: Dictionary = inventory[selected][0]
         var genes: Dictionary = item["genes"]
         var kind: String = item["kind"]
-        var chance := (0.05 if kind == "copper" else 0.02 if kind == "iron" else 0.0) * float(genes.get("yield_multiplier", 1.0))
+        var chance := nugget_chance(kind, genes)
         stats_label.text = "%s x%d | Instance #%d | Nugget chance %.1f%%\nCrowding: fewer than %d within %.2fm | Growth x%.2f | Stages %d | Stage ticks %d-%d" % [
             kind, inventory[selected].size(), int(item["id"]), chance * 100.0,
             int(genes.get("crowd_limit", 0)), float(genes.get("crowd_radius", 0.0)),
