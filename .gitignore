@@ -1,0 +1,5 @@
+.godot/
+.asset-cache/
+build/
+.android-signing/
+assets/*.glb

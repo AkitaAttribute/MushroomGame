@@ -1,0 +1,3 @@
+# MushroomGame
+
+Godot 4.7.1 procedural mushroom simulation prototype. Run `python tools/fetch_avatar.py` before opening in Godot. GitHub Actions builds Windows and Android and publishes preview PCK updates to the `preview` release. Controls: WASD move, Space jump, E harvest or plant, left click consume, Tab inventory, 1-9 select hotbar. The first nine slots are the hotbar; Tab reveals all 45 slots. Mushroom instances retain individual genes inside type stacks. Growth parameters and chunk radius are constants in `scripts/world.gd`. Crossbreeding and streaming additional chunks are intentionally deferred.
