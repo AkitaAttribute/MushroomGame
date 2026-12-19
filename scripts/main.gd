@@ -74,12 +74,15 @@ var update_node: Node
 var mobile := OS.get_name() == "Android"
 var paused := false
 var pause_panel: PanelContainer
+var copy_logs_button: Button
 var crosshair: Label
 var placement_marker: MeshInstance3D
 var highlighted: MeshInstance3D
 var highlight_material: StandardMaterial3D
 
 func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_ALWAYS
+    get_tree().paused = false
     update_node = preload("res://scripts/update_bridge.gd").attach(self)
     for pair in [["move_up", KEY_W], ["move_down", KEY_S], ["move_left", KEY_A], ["move_right", KEY_D], ["jump", KEY_SPACE], ["use", KEY_E], ["inventory", KEY_TAB], ["cycle_stack", KEY_R]]:
         var action := StringName(pair[0])
@@ -153,6 +156,7 @@ func model_bounds(root: Node3D) -> AABB:
 func build_scene() -> void:
     world = WorldScript.new()
     world.name = "MushroomWorld"
+    world.process_mode = Node.PROCESS_MODE_PAUSABLE
     add_child(world)
     var env := WorldEnvironment.new()
     env.environment = Environment.new()
@@ -330,12 +334,15 @@ func build_ui() -> void:
     hud.add_child(pause_panel)
     var menu := VBoxContainer.new()
     pause_panel.add_child(menu)
-    for title in ["Resume", "Check for Updates", "Quit"]:
+    for title in ["Resume", "Copy Logs", "Check for Updates", "Quit"]:
         var button := Button.new()
         button.text = title
         menu.add_child(button)
         if title == "Resume":
             button.pressed.connect(toggle_pause)
+        elif title == "Copy Logs":
+            copy_logs_button = button
+            button.pressed.connect(copy_diagnostic_logs)
         elif title == "Check for Updates":
             button.pressed.connect(func(): update_node.check_now())
         else:
@@ -357,9 +364,23 @@ func build_ui() -> void:
     highlight_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
     highlight_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 
-func toggle_pause() -> void:
-    paused = not paused
+func set_simulation_paused(value: bool) -> void:
+    paused = value
     pause_panel.visible = paused
+    # World and its timer/animation nodes use PROCESS_MODE_PAUSABLE.
+    # This menu lives on an ALWAYS-processing parent, so it remains interactive.
+    get_tree().paused = paused
+
+func copy_diagnostic_logs() -> void:
+    var logs := (world as MushroomWorld).diagnostic_text()
+    DisplayServer.clipboard_set(logs)
+    if copy_logs_button != null:
+        copy_logs_button.text = "Logs Copied"
+
+func toggle_pause() -> void:
+    set_simulation_paused(not paused)
+    if copy_logs_button != null:
+        copy_logs_button.text = "Copy Logs"
     if paused:
         Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
     elif not mobile and DisplayServer.get_name() != "headless":

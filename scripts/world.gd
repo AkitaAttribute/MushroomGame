@@ -43,8 +43,18 @@ const STAGE_TRANSITION_SECONDS := 5.0
 const SPATIAL_CELL_SIZE := 1.0
 var spatial_buckets: Dictionary = {}
 var active_growth: Array[Dictionary] = []
+# Scheduled by individual mushroom ID; no population-wide timer sweep.
+var simulation_tick := 0
+var scheduled_events: Dictionary = {}
+var scheduled_ids: Dictionary = {}
+var diagnostics: Array[String] = []
+const LOG_LIMIT := 240
+var diag_seconds := 0.0
+var diag_counters := {"scheduled": 0, "processed": 0, "neighbor_queries": 0, "spread_checks": 0, "spawned": 0, "harvested": 0, "slow_frames": 0, "max_batch": 0}
+var diag_peak_frame_ms := 0.0
 
 func _ready() -> void:
+    process_mode = Node.PROCESS_MODE_PAUSABLE
     rng.randomize()
     for kind in ["dirt", "mud", "grass"]:
         surface_materials[kind] = material(DIRT_COLOR if kind == "dirt" else (MUD_COLOR if kind == "mud" else GRASS_COLOR))
@@ -65,23 +75,57 @@ func _ready() -> void:
             generate_chunk(Vector2i(x, z))
 
 func _process(delta: float) -> void:
-    # Only mushrooms actively changing size are animated; dormant colonies
-    # are never rechecked until a neighboring mushroom is harvested.
+    var start_usec := Time.get_ticks_usec()
     update_growth_animations(delta)
     process_growth_batch()
+    var elapsed_ms := float(Time.get_ticks_usec() - start_usec) / 1000.0
+    diag_peak_frame_ms = maxf(diag_peak_frame_ms, elapsed_ms)
+    if delta > 0.05 or elapsed_ms > 12.0:
+        diag_counters["slow_frames"] += 1
+    diag_seconds += delta
+    if diag_seconds >= 1.0:
+        diag_seconds -= 1.0
+        record_diagnostics()
+
+func eligible_for_tick(data: Dictionary) -> bool:
+    if bool(data.get("growing", false)) or bool(data.get("spread_dormant", false)):
+        return false
+    var genes: Dictionary = data["item"]["genes"]
+    return not (bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1)
+
+func schedule_mushroom(data: Dictionary, delay_ticks: int = 1) -> void:
+    if not eligible_for_tick(data):
+        return
+    var id := int(data["item"]["id"])
+    if scheduled_ids.has(id):
+        return
+    var due := simulation_tick + maxi(1, delay_ticks)
+    if not scheduled_events.has(due):
+        scheduled_events[due] = []
+    scheduled_events[due].append(data)
+    scheduled_ids[id] = due
+    diag_counters["scheduled"] += 1
+
+func schedule_next_growth(data: Dictionary) -> void:
+    schedule_mushroom(data)
+
+func schedule_woken_neighbors(position: Vector3) -> void:
+    for data in neighbors_at(position, CROWD_RADIUS + SPREAD_RADIUS + 0.1):
+        if bool(data.get("spread_dormant", false)):
+            data["spread_dormant"] = false
+            data["spread_ticks"] = 0
+        schedule_mushroom(data)
 
 func on_growth_timeout() -> void:
-    # A timer event schedules one generation of work, never a synchronous sweep.
-    if pending_growth.is_empty():
-        pending_growth.clear()
-        for data in mushrooms:
-            if bool(data.get("growing", false)) or bool(data.get("spread_dormant", false)):
-                continue
-            var genes: Dictionary = data["item"]["genes"]
-            if bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
-                continue
+    simulation_tick += 1
+    # Fetch only the IDs scheduled for this second; no full mushroom scan.
+    var due: Array = scheduled_events.get(simulation_tick, [])
+    scheduled_events.erase(simulation_tick)
+    for data in due:
+        var id := int(data["item"]["id"])
+        scheduled_ids.erase(id)
+        if mushrooms.has(data) and eligible_for_tick(data):
             pending_growth.append(data)
-        growth_cursor = 0
 
 func process_growth_batch() -> void:
     var budget := GROWTH_BUDGET
@@ -89,8 +133,11 @@ func process_growth_batch() -> void:
         var data: Dictionary = pending_growth[growth_cursor]
         growth_cursor += 1
         budget -= 1
-        if mushrooms.has(data):
+        if mushrooms.has(data) and eligible_for_tick(data):
             advance_mushroom(data)
+            diag_counters["processed"] += 1
+            schedule_next_growth(data)
+    diag_counters["max_batch"] = maxi(int(diag_counters["max_batch"]), GROWTH_BUDGET - budget)
     if growth_cursor >= pending_growth.size():
         pending_growth.clear()
         growth_cursor = 0
@@ -222,6 +269,8 @@ func spawn_mushroom(at: Vector3, kind: String, genes: Dictionary, stage: int = 0
     var data := {"item": item, "node": root, "stage": clampi(stage, 0, stage_count - 1), "ticks": 0, "next_ticks": roll_stage_ticks(genes), "generated": generated, "spread_ticks": 0, "next_spread_ticks": rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX), "growing": false, "growth_elapsed": 0.0, "spread_dormant": false, "spread_searches": 0}
     mushrooms.append(data)
     spatial_insert(data)
+    schedule_mushroom(data)
+    diag_counters["spawned"] += 1
     resize_mushroom(data)
     return item
 
@@ -257,6 +306,7 @@ func update_growth_animations(delta: float) -> void:
             data["ticks"] = 0
             data["next_ticks"] = roll_stage_ticks(genes)
             active_growth.erase(data)
+            schedule_next_growth(data)
 
 func growth_tick() -> void:
     # Deterministic test helper. Runtime uses on_growth_timeout/process_growth_batch.
@@ -301,6 +351,7 @@ func spatial_remove(data: Dictionary) -> void:
             spatial_buckets.erase(key)
 
 func neighbors_at(position: Vector3, radius: float) -> Array[Dictionary]:
+    diag_counters["neighbor_queries"] += 1
     var results: Array[Dictionary] = []
     var min_key := spatial_key(position - Vector3(radius, 0, radius))
     var max_key := spatial_key(position + Vector3(radius, 0, radius))
@@ -321,6 +372,7 @@ func crowd_count(position: Vector3, radius: float, excluded_id: int = -1) -> int
     return count
 
 func valid_spread_location(position: Vector3, parent: Dictionary) -> bool:
+    diag_counters["spread_checks"] += 1
     if surface_at(position) not in ["dirt", "mud"]:
         return false
     var genes: Dictionary = parent["item"]["genes"]
@@ -366,11 +418,8 @@ func spread_tick(parent: Dictionary) -> void:
     spawn_mushroom(candidates[rng.randi_range(0, candidates.size() - 1)], str(parent["item"]["kind"]), genes.duplicate(true))
 
 func wake_nearby_dormant(position: Vector3) -> void:
-    # The next normal tick still runs every adult crowding/position check.
-    for data in neighbors_at(position, CROWD_RADIUS + SPREAD_RADIUS + 0.1):
-        if bool(data.get("spread_dormant", false)):
-            data["spread_dormant"] = false
-            data["spread_ticks"] = 0
+    # The next scheduled tick still validates adult crowding and placement.
+    schedule_woken_neighbors(position)
 
 func cell_at(position: Vector3) -> Vector2i:
     return Vector2i(roundi(position.x / TILE_SIZE), roundi(position.z / TILE_SIZE))
@@ -426,6 +475,8 @@ func remove_item(item_id: int) -> bool:
             var removed_position: Vector3 = (data["node"] as Node3D).position
             spatial_remove(data)
             active_growth.erase(data)
+            scheduled_ids.erase(item_id)
+            diag_counters["harvested"] += 1
             mushrooms.erase(data)
             (data["node"] as Node3D).queue_free()
             wake_nearby_dormant(removed_position)
@@ -526,3 +577,32 @@ func rebuild_deformed_tile(cell: Vector2i) -> void:
     instance.position = Vector3(cell.x * TILE_SIZE, 0.0, cell.y * TILE_SIZE)
     batch["chunk"].add_child(instance)
     data["mesh"] = instance
+
+# CL5-01: Bounded once-per-second performance log. Clipboard export includes
+# recent history and a current snapshot, with no per-mushroom log allocations.
+func diagnostic_snapshot() -> String:
+    var dormant := 0
+    for data in mushrooms:
+        if bool(data.get("spread_dormant", false)):
+            dormant += 1
+    return "t=%ds mushrooms=%d animating=%d dormant=%d scheduled=%d queue=%d processed=%d neighbor_queries=%d spread_checks=%d spawned=%d harvested=%d slow_frames=%d max_batch=%d peak_world_ms=%.2f" % [
+        simulation_tick, mushrooms.size(), active_growth.size(), dormant,
+        scheduled_ids.size(), pending_growth.size() - growth_cursor,
+        int(diag_counters["processed"]), int(diag_counters["neighbor_queries"]),
+        int(diag_counters["spread_checks"]), int(diag_counters["spawned"]),
+        int(diag_counters["harvested"]), int(diag_counters["slow_frames"]),
+        int(diag_counters["max_batch"]), diag_peak_frame_ms]
+
+func record_diagnostics() -> void:
+    diagnostics.append(diagnostic_snapshot())
+    if diagnostics.size() > LOG_LIMIT:
+        diagnostics.pop_front()
+    for key in diag_counters:
+        diag_counters[key] = 0
+    diag_peak_frame_ms = 0.0
+
+func diagnostic_text() -> String:
+    var output := "MushroomGame performance diagnostics\nGodot %s | %s | %s\n" % [Engine.get_version_info().get("string", "unknown"), OS.get_name(), Time.get_datetime_string_from_system()]
+    for line in diagnostics:
+        output += line + "\n"
+    return output + "CURRENT " + diagnostic_snapshot() + "\n"
