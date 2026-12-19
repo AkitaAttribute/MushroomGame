@@ -38,7 +38,7 @@ const SPREAD_TICKS_MAX := 8
 const SPREAD_MIN_RADIUS := 0.30
 const SPREAD_RADIUS := 0.72
 const SPREAD_ATTEMPTS := 32
-const MIN_MUSHROOM_DISTANCE := 0.28
+const MIN_MUSHROOM_DISTANCE := 0.48
 const STAGE_TRANSITION_SECONDS := 5.0
 const SPATIAL_CELL_SIZE := 1.0
 var spatial_buckets: Dictionary = {}
@@ -294,9 +294,15 @@ func update_growth_animations(delta: float) -> void:
         if not mushrooms.has(data):
             active_growth.erase(data)
             continue
+        # A transition must never commit a stage if crowding changes midway.
+        # Keep the current visible size and resume from the same progress once
+        # nearby space is available again; no additional growth ticks accrue.
+        var genes: Dictionary = data["item"]["genes"]
+        var center: Vector3 = (data["node"] as Node3D).position
+        if crowd_count(center, float(genes.get("crowd_radius", CROWD_RADIUS)), int(data["item"]["id"])) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+            continue
         data["growth_elapsed"] = minf(STAGE_TRANSITION_SECONDS, float(data["growth_elapsed"]) + maxf(0.0, delta))
         var progress := float(data["growth_elapsed"]) / STAGE_TRANSITION_SECONDS
-        var genes: Dictionary = data["item"]["genes"]
         var scale_value := lerpf(stage_scale(int(data["stage"]), genes), stage_scale(int(data["stage"]) + 1, genes), progress)
         (data["node"] as Node3D).scale = Vector3.ONE * scale_value
         if progress >= 1.0:

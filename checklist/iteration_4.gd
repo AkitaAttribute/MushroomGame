@@ -28,6 +28,7 @@ func run() -> void:
             parent = data
     check(w.SPREAD_RADIUS <= 0.72, "CL4-01 close spread radius")
     check(w.SPREAD_MIN_RADIUS >= 0.30, "CL4-01 minimum spread radius")
+    check(w.MIN_MUSHROOM_DISTANCE >= 0.48, "CL6-01 minimum actual mushroom separation")
     var initial_scale: float = (parent["node"] as Node3D).scale.x
     w.advance_mushroom(parent)
     check(bool(parent.get("growing", false)), "CL4-02 growth starts transition")
@@ -83,6 +84,24 @@ func run() -> void:
     w.on_growth_timeout()
     check(w.pending_growth.has(parent), "CL4-04 awakened parent reenters queue")
     check(w.spatial_buckets.size() > 0, "CL4-04 spatial index exists")
+    # CL6-02: An animation already in progress cannot finish while overcrowded.
+    var blocked_genes := w.planted_genes()
+    blocked_genes["crowd_limit"] = 1
+    blocked_genes["stage_ticks_min"] = 1
+    blocked_genes["stage_ticks_max"] = 1
+    var blocked_item := w.spawn_mushroom(center + Vector3(4.0, 0, 0), "copper", blocked_genes)
+    var blocked: Dictionary = {}
+    for entry in w.mushrooms:
+        if int(entry["item"]["id"]) == int(blocked_item["id"]):
+            blocked = entry
+    w.advance_mushroom(blocked)
+    check(bool(blocked["growing"]), "CL6-02 transition begins")
+    var obstructing := w.spawn_mushroom(center + Vector3(4.6, 0, 0), "iron", blocked_genes, 2, true)
+    w.update_growth_animations(5.0)
+    check(int(blocked["stage"]) == 0 and bool(blocked["growing"]), "CL6-02 no stage completion while crowded")
+    w.remove_item(int(obstructing["id"]))
+    w.update_growth_animations(5.0)
+    check(int(blocked["stage"]) == 1 and not bool(blocked["growing"]), "CL6-02 growth resumes after harvest")
     if failures.is_empty():
         print("ITERATION4_PASS")
         quit(0)
