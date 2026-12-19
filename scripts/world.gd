@@ -35,8 +35,14 @@ var terrain_deformation: Dictionary = {}
 var terrain_batches: Dictionary = {}
 const SPREAD_TICKS_MIN := 2
 const SPREAD_TICKS_MAX := 8
-const SPREAD_RADIUS := 1.45
-const SPREAD_ATTEMPTS := 12
+const SPREAD_MIN_RADIUS := 0.30
+const SPREAD_RADIUS := 0.72
+const SPREAD_ATTEMPTS := 32
+const MIN_MUSHROOM_DISTANCE := 0.28
+const STAGE_TRANSITION_SECONDS := 5.0
+const SPATIAL_CELL_SIZE := 1.0
+var spatial_buckets: Dictionary = {}
+var active_growth: Array[Dictionary] = []
 
 func _ready() -> void:
     rng.randomize()
@@ -58,8 +64,10 @@ func _ready() -> void:
         for z in range(-TEST_RADIUS, TEST_RADIUS + 1):
             generate_chunk(Vector2i(x, z))
 
-func _process(_delta: float) -> void:
-    # Bounded work per frame; the timer queues growth rather than blocking the frame.
+func _process(delta: float) -> void:
+    # Only mushrooms actively changing size are animated; dormant colonies
+    # are never rechecked until a neighboring mushroom is harvested.
+    update_growth_animations(delta)
     process_growth_batch()
 
 func on_growth_timeout() -> void:
@@ -204,8 +212,9 @@ func spawn_mushroom(at: Vector3, kind: String, genes: Dictionary, stage: int = 0
         spot.height = 0.045
         primitive(root, spot, Color(0.13, 0.48, 0.72) if kind == "copper" else Color(0.95, 0.46, 0.12), Vector3(rng.randf_range(-0.19, 0.19), 0.54, rng.randf_range(-0.19, 0.19)))
     var stage_count := maxi(1, int(genes.get("stages", STAGES)))
-    var data := {"item": item, "node": root, "stage": clampi(stage, 0, stage_count - 1), "ticks": 0, "next_ticks": roll_stage_ticks(genes), "generated": generated, "spread_ticks": 0, "next_spread_ticks": rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX)}
+    var data := {"item": item, "node": root, "stage": clampi(stage, 0, stage_count - 1), "ticks": 0, "next_ticks": roll_stage_ticks(genes), "generated": generated, "spread_ticks": 0, "next_spread_ticks": rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX), "growing": false, "growth_elapsed": 0.0, "spread_dormant": false, "spread_searches": 0}
     mushrooms.append(data)
+    spatial_insert(data)
     resize_mushroom(data)
     return item
 
@@ -214,11 +223,33 @@ func roll_stage_ticks(genes: Dictionary) -> int:
     var high := maxi(low, int(genes.get("stage_ticks_max", STAGE_TICKS_MAX)))
     return rng.randi_range(low, high)
 
-func resize_mushroom(data: Dictionary) -> void:
-    var genes: Dictionary = data["item"]["genes"]
+func stage_scale(stage: int, genes: Dictionary) -> float:
     var stages := maxi(1, int(genes.get("stages", STAGES)))
-    var progress := float(data["stage"]) / float(maxi(1, stages - 1))
-    (data["node"] as Node3D).scale = Vector3.ONE * lerpf(0.45, 1.0, progress)
+    return lerpf(0.45, 1.0, float(stage) / float(maxi(1, stages - 1)))
+
+func resize_mushroom(data: Dictionary) -> void:
+    var scale_value := stage_scale(int(data["stage"]), data["item"]["genes"])
+    (data["node"] as Node3D).scale = Vector3.ONE * scale_value
+
+# CL4-02: No growth tick is consumed while an animation is in flight.
+# Completion, not the initial successful tick, commits the new stage.
+func update_growth_animations(delta: float) -> void:
+    for data in active_growth.duplicate():
+        if not mushrooms.has(data):
+            active_growth.erase(data)
+            continue
+        data["growth_elapsed"] = minf(STAGE_TRANSITION_SECONDS, float(data["growth_elapsed"]) + maxf(0.0, delta))
+        var progress := float(data["growth_elapsed"]) / STAGE_TRANSITION_SECONDS
+        var genes: Dictionary = data["item"]["genes"]
+        var scale_value := lerpf(stage_scale(int(data["stage"]), genes), stage_scale(int(data["stage"]) + 1, genes), progress)
+        (data["node"] as Node3D).scale = Vector3.ONE * scale_value
+        if progress >= 1.0:
+            data["stage"] = int(data["stage"]) + 1
+            data["growing"] = false
+            data["growth_elapsed"] = 0.0
+            data["ticks"] = 0
+            data["next_ticks"] = roll_stage_ticks(genes)
+            active_growth.erase(data)
 
 func growth_tick() -> void:
     # Deterministic test helper. Runtime uses on_growth_timeout/process_growth_batch.
@@ -227,37 +258,58 @@ func growth_tick() -> void:
             advance_mushroom(data)
 
 func advance_mushroom(data: Dictionary) -> void:
-        var genes: Dictionary = data["item"]["genes"]
-        if not bool(data.get("generated", false)) and int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
+    if bool(data.get("growing", false)):
+        return
+    var genes: Dictionary = data["item"]["genes"]
+    if int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
+        if not bool(data.get("generated", false)) and not bool(data.get("spread_dormant", false)):
             spread_tick(data)
-        if int(data["stage"]) >= int(genes.get("stages", STAGES)) - 1:
-            return
-        var crowd := 0
-        var radius := float(genes.get("crowd_radius", CROWD_RADIUS))
-        for other in mushrooms:
-            if other == data:
-                continue
-            if (other["node"] as Node3D).position.distance_to((data["node"] as Node3D).position) <= radius:
-                crowd += 1
-        if crowd >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
-            return
-        data["ticks"] = int(data["ticks"]) + 1
-        var multiplier := maxf(0.05, float(genes.get("growth_multiplier", 1.0)))
-        if int(data["ticks"]) >= maxi(1, ceili(float(data["next_ticks"]) / multiplier)):
-            data["stage"] = int(data["stage"]) + 1
-            data["ticks"] = 0
-            data["next_ticks"] = roll_stage_ticks(genes)
-            resize_mushroom(data)
+        return
+    var center: Vector3 = (data["node"] as Node3D).position
+    if crowd_count(center, float(genes.get("crowd_radius", CROWD_RADIUS)), int(data["item"]["id"])) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+        return
+    data["ticks"] = int(data["ticks"]) + 1
+    var multiplier := maxf(0.05, float(genes.get("growth_multiplier", 1.0)))
+    if int(data["ticks"]) >= maxi(1, ceili(float(data["next_ticks"]) / multiplier)):
+        data["growing"] = true
+        data["growth_elapsed"] = 0.0
+        data["ticks"] = 0
+        active_growth.append(data)
 
-# SPREAD-01: Only player-planted and spread offspring reproduce. A mature
-# individual needs free crowding capacity, a valid dirt/mud site, and a
-# randomized timer. Offspring inherit genes without modification.
+# CL4-04: Position-indexed queries avoid repeated full-world mushroom scans.
+func spatial_key(position: Vector3) -> Vector2i:
+    return Vector2i(floori(position.x / SPATIAL_CELL_SIZE), floori(position.z / SPATIAL_CELL_SIZE))
+
+func spatial_insert(data: Dictionary) -> void:
+    var key := spatial_key((data["node"] as Node3D).position)
+    if not spatial_buckets.has(key):
+        spatial_buckets[key] = []
+    spatial_buckets[key].append(data)
+
+func spatial_remove(data: Dictionary) -> void:
+    var key := spatial_key((data["node"] as Node3D).position)
+    if spatial_buckets.has(key):
+        spatial_buckets[key].erase(data)
+        if spatial_buckets[key].is_empty():
+            spatial_buckets.erase(key)
+
+func neighbors_at(position: Vector3, radius: float) -> Array[Dictionary]:
+    var results: Array[Dictionary] = []
+    var min_key := spatial_key(position - Vector3(radius, 0, radius))
+    var max_key := spatial_key(position + Vector3(radius, 0, radius))
+    var radius_squared := radius * radius
+    for x in range(min_key.x, max_key.x + 1):
+        for z in range(min_key.y, max_key.y + 1):
+            for data in spatial_buckets.get(Vector2i(x, z), []):
+                var delta: Vector3 = (data["node"] as Node3D).position - position
+                if delta.length_squared() <= radius_squared:
+                    results.append(data)
+    return results
+
 func crowd_count(position: Vector3, radius: float, excluded_id: int = -1) -> int:
     var count := 0
-    for data in mushrooms:
-        if int(data["item"]["id"]) == excluded_id:
-            continue
-        if (data["node"] as Node3D).position.distance_to(position) <= radius:
+    for data in neighbors_at(position, radius):
+        if int(data["item"]["id"]) != excluded_id:
             count += 1
     return count
 
@@ -265,23 +317,39 @@ func valid_spread_location(position: Vector3, parent: Dictionary) -> bool:
     if surface_at(position) not in ["dirt", "mud"]:
         return false
     var genes: Dictionary = parent["item"]["genes"]
-    if crowd_count(position, 0.48) > 0:
+    if crowd_count(position, MIN_MUSHROOM_DISTANCE) > 0:
         return false
-    return crowd_count(position, float(genes.get("crowd_radius", CROWD_RADIUS))) < int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT))
+    if crowd_count(position, float(genes.get("crowd_radius", CROWD_RADIUS))) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+        return false
+    # Do not add a new mushroom that exceeds any existing neighbor's genes.
+    for neighbor in neighbors_at(position, CROWD_RADIUS * 2.0):
+        var other_genes: Dictionary = neighbor["item"]["genes"]
+        var radius := float(other_genes.get("crowd_radius", CROWD_RADIUS))
+        if (neighbor["node"] as Node3D).position.distance_to(position) <= radius:
+            if crowd_count((neighbor["node"] as Node3D).position, radius, int(neighbor["item"]["id"])) >= int(other_genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+                return false
+    return true
 
+# CL4-01/03: Compact colony placement and event-woken dormancy.
 func spread_tick(parent: Dictionary) -> void:
+    if bool(parent.get("spread_dormant", false)) or bool(parent.get("generated", false)):
+        return
     var genes: Dictionary = parent["item"]["genes"]
     var center: Vector3 = (parent["node"] as Node3D).position
+    parent["spread_searches"] = int(parent.get("spread_searches", 0)) + 1
     if crowd_count(center, float(genes.get("crowd_radius", CROWD_RADIUS)), int(parent["item"]["id"])) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
+        parent["spread_dormant"] = true
         return
     var candidates: Array[Vector3] = []
+    var offset := rng.randf_range(0.0, TAU)
     for attempt in range(SPREAD_ATTEMPTS):
-        var angle := rng.randf_range(0.0, TAU)
-        var distance := rng.randf_range(0.65, SPREAD_RADIUS)
-        var candidate := center + Vector3(cos(angle) * distance, 0, sin(angle) * distance)
-        if valid_spread_location(candidate, parent):
-            candidates.append(candidate)
+        var angle := offset + TAU * float(attempt) / float(SPREAD_ATTEMPTS)
+        for distance in [SPREAD_MIN_RADIUS, (SPREAD_MIN_RADIUS + SPREAD_RADIUS) * 0.5, SPREAD_RADIUS]:
+            var candidate := center + Vector3(cos(angle) * float(distance), 0, sin(angle) * float(distance))
+            if valid_spread_location(candidate, parent):
+                candidates.append(candidate)
     if candidates.is_empty():
+        parent["spread_dormant"] = true
         return
     parent["spread_ticks"] = int(parent["spread_ticks"]) + 1
     if int(parent["spread_ticks"]) < int(parent["next_spread_ticks"]):
@@ -289,6 +357,13 @@ func spread_tick(parent: Dictionary) -> void:
     parent["spread_ticks"] = 0
     parent["next_spread_ticks"] = rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX)
     spawn_mushroom(candidates[rng.randi_range(0, candidates.size() - 1)], str(parent["item"]["kind"]), genes.duplicate(true))
+
+func wake_nearby_dormant(position: Vector3) -> void:
+    # The next normal tick still runs every adult crowding/position check.
+    for data in neighbors_at(position, CROWD_RADIUS + SPREAD_RADIUS + 0.1):
+        if bool(data.get("spread_dormant", false)):
+            data["spread_dormant"] = false
+            data["spread_ticks"] = 0
 
 func cell_at(position: Vector3) -> Vector2i:
     return Vector2i(roundi(position.x / TILE_SIZE), roundi(position.z / TILE_SIZE))
@@ -341,8 +416,12 @@ func peek_nearest(position: Vector3, facing: Vector3, reach: float = 2.1) -> Dic
 func remove_item(item_id: int) -> bool:
     for data in mushrooms:
         if int(data["item"]["id"]) == item_id:
+            var removed_position: Vector3 = (data["node"] as Node3D).position
+            spatial_remove(data)
+            active_growth.erase(data)
             mushrooms.erase(data)
             (data["node"] as Node3D).queue_free()
+            wake_nearby_dormant(removed_position)
             return true
     return false
 

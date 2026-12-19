@@ -88,9 +88,16 @@ func run_checks() -> void:
     for m in w.mushrooms:
         if int(m["item"]["id"]) == int(a["id"]):
             stage_a = int(m["stage"])
-    expect(stage_a == 1, "GROW-02", "growth resumes without neighbor")
+    expect(stage_a == 0, "GROW-02", "growth transition does not immediately commit stage")
+    w.update_growth_animations(5.0)
+    for m in w.mushrooms:
+        if int(m["item"]["id"]) == int(a["id"]):
+            stage_a = int(m["stage"])
+    expect(stage_a == 1, "GROW-02", "growth completes after five seconds")
     w.growth_tick()
+    w.update_growth_animations(5.0)
     w.growth_tick()
+    w.update_growth_animations(5.0)
     for m in w.mushrooms:
         if int(m["item"]["id"]) == int(a["id"]):
             stage_a = int(m["stage"])
