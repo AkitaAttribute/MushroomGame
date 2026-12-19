@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - rebuild-from-storagegame
+      - checklist
   workflow_dispatch:
 
 concurrency:
@@ -82,6 +83,17 @@ jobs:
             echo "Godot reported script or shader compilation errors during import."
             exit 1
           fi
+
+      - name: Acceptance checklist - structural gate
+        run: python3 tools/acceptance_structure.py
+
+      - name: Acceptance checklist - Godot mechanics gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 90s godot --headless --path . --script res://tools/acceptance_core.gd 2>&1 | tee /tmp/acceptance-core.log
+          grep -Fq ACCEPTANCE_CORE_PASS /tmp/acceptance-core.log
+          if grep -E 'SCRIPT ERROR:|Parse Error:|Compile Error:' /tmp/acceptance-core.log; then exit 1; fi
 
       - name: Runtime smoke test
         shell: bash
