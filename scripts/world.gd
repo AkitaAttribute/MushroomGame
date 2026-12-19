@@ -399,6 +399,11 @@ func spread_tick(parent: Dictionary) -> void:
     if crowd_count(center, float(genes.get("crowd_radius", CROWD_RADIUS)), int(parent["item"]["id"])) >= int(genes.get("crowd_limit", DEFAULT_CROWD_LIMIT)):
         parent["spread_dormant"] = true
         return
+    # Most ticks do not reproduce: avoid 96 expensive placement checks
+    # until this adult's reproduction interval actually elapses.
+    parent["spread_ticks"] = int(parent["spread_ticks"]) + 1
+    if int(parent["spread_ticks"]) < int(parent["next_spread_ticks"]):
+        return
     var candidates: Array[Vector3] = []
     var offset := rng.randf_range(0.0, TAU)
     for attempt in range(SPREAD_ATTEMPTS):
@@ -409,9 +414,6 @@ func spread_tick(parent: Dictionary) -> void:
                 candidates.append(candidate)
     if candidates.is_empty():
         parent["spread_dormant"] = true
-        return
-    parent["spread_ticks"] = int(parent["spread_ticks"]) + 1
-    if int(parent["spread_ticks"]) < int(parent["next_spread_ticks"]):
         return
     parent["spread_ticks"] = 0
     parent["next_spread_ticks"] = rng.randi_range(SPREAD_TICKS_MIN, SPREAD_TICKS_MAX)
